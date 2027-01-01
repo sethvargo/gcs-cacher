@@ -29,8 +29,8 @@ steps:
   name: 'TODO'
   args:
   # Your args here
-  - go
-  - build
+  - 'go'
+  - 'build'
   volumes:
   - name: 'go-pkg'
     path: '/go/pkg'
