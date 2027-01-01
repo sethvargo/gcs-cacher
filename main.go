@@ -7,11 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/template"
 
 	"github.com/sethvargo/gcs-cacher/cacher"
-	"github.com/sethvargo/go-signalcontext"
 	"google.golang.org/api/googleapi"
 )
 
@@ -55,7 +56,7 @@ func init() {
 }
 
 func main() {
-	ctx, done := signalcontext.OnInterrupt()
+	ctx, done := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 
 	err := realMain(ctx)
 	done()
