@@ -1,6 +1,8 @@
 module github.com/sethvargo/gcs-cacher
 
-go 1.27.5
+go 1.27
+
+toolchain go1.27.5
 
 require (
 	cloud.google.com/go/storage v1.72.0
