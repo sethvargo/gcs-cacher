@@ -385,18 +385,18 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 				c.log("creating file %s", target)
 
 				// Create the parent directory in case it does not exist...
-				if dir := filepath.Dir(name); dir != parentName {
-					if err := root.MkdirAll(dir, 0755); err != nil {
+				if dirName := filepath.Dir(name); dirName != parentName {
+					if err := root.MkdirAll(dirName, 0755); err != nil {
 						return fmt.Errorf("failed to make parent directory of %s: %w", target, err)
 					}
-					next, err := root.OpenRoot(dir)
+					next, err := root.OpenRoot(dirName)
 					if err != nil {
 						return fmt.Errorf("failed to open parent directory of %s: %w", target, err)
 					}
 					if parent != root {
 						parent.Close()
 					}
-					parent, parentName = next, dir
+					parent, parentName = next, dirName
 				}
 
 				c.log("opening %s", target)
@@ -506,4 +506,3 @@ func (c *Cacher) log(msg string, vars ...interface{}) {
 		log.Printf(msg, vars...)
 	}
 }
-
