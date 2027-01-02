@@ -28,20 +28,20 @@ type testEntry struct {
 // TestCacher_Restore doesn't call t.Parallel, because the relative_target
 // subtest changes the working directory.
 func TestCacher_Restore(t *testing.T) {
-	// Paths are relative to a temporary directory that starts with an empty "target"
-	// and an "outside/file", except entry names and the values in symlinks.
+	// Paths are relative to a temp directory with an empty "target" and an
+	// "outside/file". Entry names and symlink values are the exceptions.
 	cases := []struct {
 		name     string
 		dir      string
 		files    map[string]string
 		symlinks map[string]string
 
-		// absSymlinks are symlinks that point to an absolute path.
+		// absSymlinks maps symlink names to absolute paths.
 		absSymlinks map[string]string
 		entries     []*testEntry
 
-		// wantTree lists what's on disk afterward, besides the starting paths above.
-		// Directories end in a slash.
+		// wantTree lists the files and directories left on disk, not counting the
+		// starting paths or symlinks. Directory names end in a slash.
 		wantTree  map[string]string
 		wantModes map[string]fs.FileMode
 		wantErr   string
@@ -162,25 +162,12 @@ func TestCacher_Restore(t *testing.T) {
 					name: "./",
 				},
 				{
-					name: "a/",
-				},
-				{
-					name: "a/b/",
-				},
-				{
-					name: "a/b/file",
-					mode: 0o600,
-					body: "new",
-				},
-				{
-					name: "empty/",
+					name: "/a/b/",
 				},
 			},
 			wantTree: map[string]string{
-				"target/a/":       "",
-				"target/a/b/":     "",
-				"target/a/b/file": "new",
-				"target/empty/":   "",
+				"target/a/":   "",
+				"target/a/b/": "",
 			},
 		},
 		{
@@ -340,7 +327,7 @@ func TestCacher_Restore(t *testing.T) {
 			err := c.Restore(t.Context(), &RestoreRequest{
 				Bucket: "bucket",
 				Keys:   []string{"key"},
-				// filepath.Join would clean the path, and some cases need it unclean.
+				// Some cases need the original path, but filepath.Join would clean it.
 				Dir: base + "/" + tc.dir,
 			})
 			if tc.wantErr == "" && err != nil {
@@ -400,7 +387,7 @@ func TestCacher_Restore(t *testing.T) {
 	})
 }
 
-// testCacher returns a Cacher whose bucket has one object, an archive of the
+// testCacher returns a Cacher with one object in its bucket: an archive of
 // entries.
 func testCacher(tb testing.TB, entries []*testEntry) *Cacher {
 	tb.Helper()

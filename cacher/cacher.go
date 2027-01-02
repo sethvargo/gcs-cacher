@@ -215,9 +215,9 @@ type RestoreRequest struct {
 	Dir string
 }
 
-// Restore restores the key from the cache into the dir on disk. It fails when an
-// archive entry resolves outside dir, goes through an absolute symlink inside it,
-// or has a path that's too long. Entries before the one that failed stay on disk.
+// Restore restores the key from the cache into dir. It fails if an entry's path
+// is too long, goes through an absolute symlink inside dir, or leaves dir, even if
+// it comes back through a symlink. Earlier entries stay on disk.
 func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) {
 	if i == nil {
 		retErr = fmt.Errorf("missing cache options")
@@ -356,8 +356,8 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 			target := filepath.Join(dir, header.Name)
 			c.log("working on %s", target)
 
-			// Save can write names that are absolute or contain ".." but still resolve
-			// inside dir, so don't pass header.Name to root, which would refuse them.
+			// Save can write absolute names, or names with "..", that still resolve inside
+			// dir. Use a path relative to dir, because root would reject header.Name.
 			name, err := filepath.Rel(dir, target)
 			if err != nil {
 				return fmt.Errorf("failed to resolve entry %q: %w", header.Name, err)
