@@ -333,6 +333,11 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 	// Create the tar reader
 	tr := tar.NewReader(gzr)
 
+	// Keep the last file's directory open. The next file is usually in it too, and
+	// root has to walk the whole path every time.
+	parent, parentName := root, "."
+	defer func() { parent.Close() }()
+
 	// Unzip and untar each file into the target directory
 	if err := func() error {
 		for {
@@ -380,13 +385,28 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 				c.log("creating file %s", target)
 
 				// Create the parent directory in case it does not exist...
-				if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
-					return fmt.Errorf("failed to make parent directory of %s: %w", target, err)
+				if dir := filepath.Dir(name); dir != parentName {
+					if err := root.MkdirAll(dir, 0755); err != nil {
+						return fmt.Errorf("failed to make parent directory of %s: %w", target, err)
+					}
+					next, err := root.OpenRoot(dir)
+					if err != nil {
+						return fmt.Errorf("failed to open parent directory of %s: %w", target, err)
+					}
+					if parent != root {
+						parent.Close()
+					}
+					parent, parentName = next, dir
 				}
 
 				c.log("opening %s", target)
-				// Save can store special mode bits, which root.OpenFile refuses.
-				f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode).Perm())
+				// Save can store special mode bits, which OpenFile refuses.
+				mode := os.FileMode(header.Mode).Perm()
+				f, err := parent.OpenFile(filepath.Base(name), os.O_CREATE|os.O_RDWR, mode)
+				if err != nil {
+					// The file may be a symlink to another directory in root.
+					f, err = root.OpenFile(name, os.O_CREATE|os.O_RDWR, mode)
+				}
 				if err != nil {
 					return fmt.Errorf("failed to open %s: %w", target, err)
 				}
@@ -486,3 +506,4 @@ func (c *Cacher) log(msg string, vars ...interface{}) {
 		log.Printf(msg, vars...)
 	}
 }
+

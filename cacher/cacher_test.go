@@ -228,6 +228,23 @@ func TestCacher_Restore(t *testing.T) {
 			},
 		},
 		{
+			name: "symlink_to_another_directory_in_target",
+			dir:  ".",
+			symlinks: map[string]string{
+				"target/link": "../outside/file",
+			},
+			entries: []*testEntry{
+				{
+					name: "target/link",
+					mode: 0o600,
+					body: "replaced",
+				},
+			},
+			wantTree: map[string]string{
+				"outside/file": "replaced",
+			},
+		},
+		{
 			name: "missing_target",
 			dir:  "missing/dir",
 			entries: []*testEntry{
