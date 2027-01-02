@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"cloud.google.com/go/storage"
 	"golang.org/x/crypto/blake2b"
@@ -25,6 +24,10 @@ import (
 const (
 	contentType  = "application/gzip"
 	cacheControl = "public,max-age=3600"
+
+	// maxPathLength is the longest path that Restore creates, in bytes. It matches
+	// the limit on Linux.
+	maxPathLength = 4096
 )
 
 // Cacher is responsible for saving and restoring caches.
@@ -365,9 +368,9 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 			}
 
 			// root has no path length limit, and can take minutes to create a very deep
-			// path, so refuse the paths that the operating system would.
-			if _, err := os.Lstat(target); errors.Is(err, syscall.ENAMETOOLONG) {
-				return fmt.Errorf("failed to check entry: %w", err)
+			// path.
+			if len(name) > maxPathLength {
+				return fmt.Errorf("failed to restore entry: path is longer than %d bytes", maxPathLength)
 			}
 
 			switch header.Typeflag {

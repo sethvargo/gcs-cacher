@@ -387,7 +387,7 @@ func TestCacher_Restore(t *testing.T) {
 					body: "new",
 				},
 			},
-			wantErr: "file name too long",
+			wantErr: "path is longer than",
 		},
 	}
 
