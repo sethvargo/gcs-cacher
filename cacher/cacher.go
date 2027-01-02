@@ -281,11 +281,7 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 	}
 
 	// Ensure the output directory exists
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		retErr = fmt.Errorf("failed to find target directory: %w", err)
-		return
-	}
+	dir = filepath.Clean(dir)
 	c.log("making target directory %s", dir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		retErr = fmt.Errorf("failed to make target directory: %w", err)
@@ -455,28 +451,50 @@ func inRoot(dir, path string, fn func(name string) error) error {
 		return nil
 	}
 
-	realDir, err := filepath.EvalSymlinks(dir)
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return fnErr
+	}
+	path, err = realPath(path)
 	if err != nil {
 		return fnErr
 	}
 
-	// The end of path may not exist yet, so follow the part that does.
-	var missing string
-	realPath, err := filepath.EvalSymlinks(path)
-	for errors.Is(err, os.ErrNotExist) {
-		missing = filepath.Join(filepath.Base(path), missing)
-		path = filepath.Dir(path)
-		realPath, err = filepath.EvalSymlinks(path)
+	// Look for dir above path by identity, because it can have more than one name.
+	name = "."
+	for {
+		if info, err := os.Stat(path); err == nil && os.SameFile(info, dirInfo) {
+			return fn(name)
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return fnErr
+		}
+		name = filepath.Join(filepath.Base(path), name)
+		path = parent
 	}
-	if err != nil {
-		return fnErr
+}
+
+// realPath follows the symlinks in path, even if the file they lead to is missing.
+func realPath(path string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return real, err
 	}
 
-	realName, err := filepath.Rel(realDir, filepath.Join(realPath, missing))
-	if err != nil || realName == name {
-		return fnErr
+	parent, err := realPath(filepath.Dir(path))
+	if err != nil {
+		return "", err
 	}
-	return fn(realName)
+	path = filepath.Join(parent, filepath.Base(path))
+	link, err := os.Readlink(path)
+	if err != nil {
+		return path, nil
+	}
+	if !filepath.IsAbs(link) {
+		link = filepath.Join(parent, link)
+	}
+	return realPath(link)
 }
 
 // HashGlob hashes the files matched by the given glob.
