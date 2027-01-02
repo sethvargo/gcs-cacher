@@ -24,10 +24,6 @@ import (
 const (
 	contentType  = "application/gzip"
 	cacheControl = "public,max-age=3600"
-
-	// maxPathLength is the longest path that Restore creates, in bytes. It matches
-	// the limit on Linux.
-	maxPathLength = 4096
 )
 
 // Cacher is responsible for saving and restoring caches.
@@ -220,8 +216,8 @@ type RestoreRequest struct {
 }
 
 // Restore restores the key from the cache into the dir on disk. It fails when an
-// archive entry resolves outside dir, or goes through an absolute symlink inside
-// it. Entries before the one that failed stay on disk.
+// archive entry resolves outside dir, goes through an absolute symlink inside it,
+// or has a path that's too long. Entries before the one that failed stay on disk.
 func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) {
 	if i == nil {
 		retErr = fmt.Errorf("missing cache options")
@@ -367,10 +363,10 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 				return fmt.Errorf("failed to resolve entry %q: %w", header.Name, err)
 			}
 
-			// root has no path length limit, and can take minutes to create a very deep
-			// path.
-			if len(name) > maxPathLength {
-				return fmt.Errorf("failed to restore entry: path is longer than %d bytes", maxPathLength)
+			// root has no path length limit, so without one here, a single entry could
+			// create hundreds of thousands of nested directories.
+			if len(name) > 4096 {
+				return fmt.Errorf("failed to restore entry: path is longer than 4096 bytes")
 			}
 
 			switch header.Typeflag {
@@ -389,8 +385,7 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 				}
 
 				c.log("opening %s", target)
-				// Save stores setuid, setgid, and sticky bits, but root.OpenFile returns an
-				// error for any bit outside the permissions.
+				// Save can store special mode bits, which root.OpenFile refuses.
 				f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode).Perm())
 				if err != nil {
 					return fmt.Errorf("failed to open %s: %w", target, err)

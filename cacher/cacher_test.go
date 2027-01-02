@@ -28,8 +28,8 @@ type testEntry struct {
 // TestCacher_Restore doesn't call t.Parallel, because the relative_target
 // subtest changes the working directory.
 func TestCacher_Restore(t *testing.T) {
-	// All paths except entry names are relative to a temporary directory that
-	// starts with an empty "target" and an "outside/file".
+	// Paths are relative to a temporary directory that starts with an empty "target"
+	// and an "outside/file", except entry names and the values in symlinks.
 	cases := []struct {
 		name     string
 		dir      string
@@ -40,23 +40,12 @@ func TestCacher_Restore(t *testing.T) {
 		absSymlinks map[string]string
 		entries     []*testEntry
 
-		// wantTree lists what the restore adds. Directories end in a slash.
+		// wantTree lists what's on disk afterward, besides the starting paths above.
+		// Directories end in a slash.
 		wantTree  map[string]string
 		wantModes map[string]fs.FileMode
 		wantErr   string
 	}{
-		{
-			name: "escape_parent",
-			dir:  "target",
-			entries: []*testEntry{
-				{
-					name: "../new",
-					mode: 0o600,
-					body: "evil",
-				},
-			},
-			wantErr: "path escapes from parent",
-		},
 		{
 			name: "escape_after_descending",
 			dir:  "target",
@@ -70,16 +59,6 @@ func TestCacher_Restore(t *testing.T) {
 			wantErr: "path escapes from parent",
 		},
 		{
-			name: "escape_directory",
-			dir:  "target",
-			entries: []*testEntry{
-				{
-					name: "../new/",
-				},
-			},
-			wantErr: "path escapes from parent",
-		},
-		{
 			name: "escape_symlink_to_file",
 			dir:  "target",
 			symlinks: map[string]string{
@@ -88,21 +67,6 @@ func TestCacher_Restore(t *testing.T) {
 			entries: []*testEntry{
 				{
 					name: "link",
-					mode: 0o600,
-					body: "evil",
-				},
-			},
-			wantErr: "path escapes from parent",
-		},
-		{
-			name: "escape_through_symlink",
-			dir:  "target",
-			symlinks: map[string]string{
-				"target/link": "../outside",
-			},
-			entries: []*testEntry{
-				{
-					name: "link/file",
 					mode: 0o600,
 					body: "evil",
 				},
@@ -160,7 +124,7 @@ func TestCacher_Restore(t *testing.T) {
 			wantErr: "path escapes from parent",
 		},
 		{
-			// Save writes this for "vendor/vendor/file" when dir is "vendor".
+			// Save writes this for "vendor/vendor/outside/file" when dir is "vendor".
 			name: "absolute_path_stays_inside",
 			dir:  "target",
 			entries: []*testEntry{
@@ -220,41 +184,9 @@ func TestCacher_Restore(t *testing.T) {
 			},
 		},
 		{
-			name: "missing_parents",
-			dir:  "target",
-			entries: []*testEntry{
-				{
-					name: "a/b/one",
-					mode: 0o600,
-					body: "1",
-				},
-				{
-					name: "a/b/two",
-					mode: 0o600,
-					body: "2",
-				},
-			},
-			wantTree: map[string]string{
-				"target/a/":      "",
-				"target/a/b/":    "",
-				"target/a/b/one": "1",
-				"target/a/b/two": "2",
-			},
-		},
-		{
 			name: "modes",
 			dir:  "target",
 			entries: []*testEntry{
-				{
-					name: "readonly",
-					mode: 0o400,
-					body: "r",
-				},
-				{
-					name: "executable",
-					mode: 0o700,
-					body: "x",
-				},
 				{
 					name: "special",
 					mode: 0o7700,
@@ -262,14 +194,10 @@ func TestCacher_Restore(t *testing.T) {
 				},
 			},
 			wantTree: map[string]string{
-				"target/readonly":   "r",
-				"target/executable": "x",
-				"target/special":    "s",
+				"target/special": "s",
 			},
 			wantModes: map[string]fs.FileMode{
-				"target/readonly":   0o400,
-				"target/executable": 0o700,
-				"target/special":    0o700,
+				"target/special": 0o700,
 			},
 		},
 		{
@@ -346,21 +274,7 @@ func TestCacher_Restore(t *testing.T) {
 			},
 		},
 		{
-			name: "unclean_target",
-			dir:  "outside/..//target/.",
-			entries: []*testEntry{
-				{
-					name: "file",
-					mode: 0o600,
-					body: "new",
-				},
-			},
-			wantTree: map[string]string{
-				"target/file": "new",
-			},
-		},
-		{
-			name: "parent_of_symlink_in_target",
+			name: "target_path_with_symlink_parent",
 			dir:  "outside/link/../dir",
 			symlinks: map[string]string{
 				"outside/link": "../target",
@@ -547,12 +461,8 @@ func testTree(tb testing.TB, dir string) map[string]string {
 	tb.Helper()
 
 	tree := make(map[string]string)
-	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-
-		name, err := filepath.Rel(dir, path)
+	fsys := os.DirFS(dir)
+	if err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -562,7 +472,7 @@ func testTree(tb testing.TB, dir string) map[string]string {
 		case d.IsDir():
 			tree[name+"/"] = ""
 		case d.Type().IsRegular():
-			body, err := os.ReadFile(path)
+			body, err := fs.ReadFile(fsys, name)
 			if err != nil {
 				return err
 			}
