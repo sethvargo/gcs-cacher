@@ -215,8 +215,9 @@ type RestoreRequest struct {
 	Dir string
 }
 
-// Restore restores the key from the cache into dir. It fails if an entry would be
-// written outside dir or its path is too long. Earlier entries stay on disk.
+// Restore restores the key from the cache into dir. It fails if an entry's path
+// is too long, goes through an absolute symlink inside dir, or leaves dir, even if
+// it comes back through a symlink. Earlier entries stay on disk.
 func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) {
 	if i == nil {
 		retErr = fmt.Errorf("missing cache options")
@@ -334,7 +335,7 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 
 	// Keep the last file's directory open. The next file is usually in it too, and
 	// root has to walk the whole path every time.
-	parent, parentPath := root, dir
+	parent, parentName := root, "."
 	defer func() { parent.Close() }()
 
 	// Unzip and untar each file into the target directory
@@ -360,9 +361,16 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 			target := filepath.Join(dir, header.Name)
 			c.log("working on %s", target)
 
+			// Save can write absolute names, or names with "..", that still resolve inside
+			// dir. Use a path relative to dir, because root would reject header.Name.
+			name, err := filepath.Rel(dir, target)
+			if err != nil {
+				return fmt.Errorf("failed to resolve entry %q: %w", header.Name, err)
+			}
+
 			// root has no path length limit, so without one here, a single entry could
 			// create hundreds of thousands of nested directories.
-			if len(target) > 4096 {
+			if len(name) > 4096 {
 				return fmt.Errorf("failed to restore entry: path is longer than 4096 bytes")
 			}
 
@@ -370,43 +378,34 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 			case tar.TypeDir:
 				c.log("creating directory %s", target)
 
-				if err := inRoot(dir, target, func(name string) error {
-					return root.MkdirAll(name, 0755)
-				}); err != nil {
+				if err := root.MkdirAll(name, 0755); err != nil {
 					return fmt.Errorf("failed to make directory %s: %w", target, err)
 				}
 			case tar.TypeReg:
 				c.log("creating file %s", target)
 
 				// Create the parent directory in case it does not exist...
-				if path := filepath.Dir(target); path != parentPath {
-					var next *os.Root
-					if err := inRoot(dir, path, func(name string) error {
-						if err := root.MkdirAll(name, 0755); err != nil {
-							return err
-						}
-						var err error
-						next, err = root.OpenRoot(name)
-						return err
-					}); err != nil {
+				if dirName := filepath.Dir(name); dirName != parentName {
+					if err := root.MkdirAll(dirName, 0755); err != nil {
 						return fmt.Errorf("failed to make parent directory of %s: %w", target, err)
+					}
+					next, err := root.OpenRoot(dirName)
+					if err != nil {
+						return fmt.Errorf("failed to open parent directory of %s: %w", target, err)
 					}
 					if parent != root {
 						parent.Close()
 					}
-					parent, parentPath = next, path
+					parent, parentName = next, dirName
 				}
 
 				c.log("opening %s", target)
 				// Save can store special mode bits, which Root.OpenFile refuses.
 				mode := os.FileMode(header.Mode).Perm()
-				f, err := parent.OpenFile(filepath.Base(target), os.O_CREATE|os.O_RDWR, mode)
+				f, err := parent.OpenFile(filepath.Base(name), os.O_CREATE|os.O_RDWR, mode)
 				if err != nil {
 					// The file may be a symlink that leaves parent but stays inside root.
-					err = inRoot(dir, target, func(name string) error {
-						f, err = root.OpenFile(name, os.O_CREATE|os.O_RDWR, mode)
-						return err
-					})
+					f, err = root.OpenFile(name, os.O_CREATE|os.O_RDWR, mode)
 				}
 				if err != nil {
 					return fmt.Errorf("failed to open %s: %w", target, err)
@@ -435,66 +434,6 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 	}
 
 	return
-}
-
-// inRoot calls fn with path relative to dir. An os.Root refuses some symlinks that
-// end up inside it, so if fn fails, inRoot follows the symlinks and tries again.
-//
-// It doesn't check that path is inside dir. fn must use an os.Root for that.
-func inRoot(dir, path string, fn func(name string) error) error {
-	name, err := filepath.Rel(dir, path)
-	if err != nil {
-		return err
-	}
-	fnErr := fn(name)
-	if fnErr == nil {
-		return nil
-	}
-
-	dirInfo, err := os.Stat(dir)
-	if err != nil {
-		return fnErr
-	}
-	path, err = realPath(path)
-	if err != nil {
-		return fnErr
-	}
-
-	// Look for dir above path by identity, because it can have more than one name.
-	name = "."
-	for {
-		if info, err := os.Stat(path); err == nil && os.SameFile(info, dirInfo) {
-			return fn(name)
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return fnErr
-		}
-		name = filepath.Join(filepath.Base(path), name)
-		path = parent
-	}
-}
-
-// realPath follows the symlinks in path, even if the file they lead to is missing.
-func realPath(path string) (string, error) {
-	real, err := filepath.EvalSymlinks(path)
-	if !errors.Is(err, os.ErrNotExist) {
-		return real, err
-	}
-
-	parent, err := realPath(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	path = filepath.Join(parent, filepath.Base(path))
-	link, err := os.Readlink(path)
-	if err != nil {
-		return path, nil
-	}
-	if !filepath.IsAbs(link) {
-		link = filepath.Join(parent, link)
-	}
-	return realPath(link)
 }
 
 // HashGlob hashes the files matched by the given glob.

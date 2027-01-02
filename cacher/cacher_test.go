@@ -25,8 +25,8 @@ type testEntry struct {
 	body string
 }
 
-// TestCacher_Restore doesn't call t.Parallel, because some subtests change the
-// working directory.
+// TestCacher_Restore doesn't call t.Parallel, because the relative_target
+// subtest changes the working directory.
 func TestCacher_Restore(t *testing.T) {
 	// Paths are relative to a temp directory with an empty "target" and an
 	// "outside/file". Entry names and symlink values are the exceptions.
@@ -36,7 +36,7 @@ func TestCacher_Restore(t *testing.T) {
 		files    map[string]string
 		symlinks map[string]string
 
-		// absSymlinks is like symlinks, but the test makes the values absolute.
+		// absSymlinks maps symlink names to absolute paths.
 		absSymlinks map[string]string
 		entries     []*testEntry
 
@@ -102,36 +102,14 @@ func TestCacher_Restore(t *testing.T) {
 			wantErr: "path escapes from parent",
 		},
 		{
+			// os.Root refuses every absolute symlink, wherever it points.
 			name: "absolute_symlink_inside_target",
-			dir:  "alias",
-			symlinks: map[string]string{
-				"alias": "target",
+			dir:  "target",
+			files: map[string]string{
+				"target/file": "old",
 			},
 			absSymlinks: map[string]string{
-				"target/link": "target",
-			},
-			entries: []*testEntry{
-				{
-					name: "link/a/",
-				},
-				{
-					name: "link/b/c/file",
-					mode: 0o600,
-					body: "new",
-				},
-			},
-			wantTree: map[string]string{
-				"target/a/":       "",
-				"target/b/":       "",
-				"target/b/c/":     "",
-				"target/b/c/file": "new",
-			},
-		},
-		{
-			name: "symlink_leaves_target_and_returns",
-			dir:  "target",
-			symlinks: map[string]string{
-				"target/link": "../target/missing",
+				"target/link": "target/file",
 			},
 			entries: []*testEntry{
 				{
@@ -141,8 +119,9 @@ func TestCacher_Restore(t *testing.T) {
 				},
 			},
 			wantTree: map[string]string{
-				"target/missing": "new",
+				"target/file": "old",
 			},
+			wantErr: "path escapes from parent",
 		},
 		{
 			// Save writes this for "vendor/vendor/outside/file" when dir is "vendor".
@@ -426,51 +405,11 @@ func TestCacher_Restore(t *testing.T) {
 	}
 
 	t.Run("relative_target", func(t *testing.T) {
-		base := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(base, "real", "work"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink("real/work", filepath.Join(base, "link")); err != nil {
-			t.Fatal(err)
-		}
-
-		// This sets $PWD to a symlink, but ".." still starts from real/work.
-		t.Chdir(filepath.Join(base, "link"))
+		t.Chdir(t.TempDir())
 
 		c := testCacher(t, []*testEntry{
 			{
-				name: "file",
-				mode: 0o600,
-				body: "new",
-			},
-		})
-		if err := c.Restore(t.Context(), &RestoreRequest{
-			Bucket: "bucket",
-			Keys:   []string{"key"},
-			Dir:    "../target",
-		}); err != nil {
-			t.Fatal(err)
-		}
-
-		want := map[string]string{
-			"real/":            "",
-			"real/target/":     "",
-			"real/target/file": "new",
-			"real/work/":       "",
-		}
-		if got := testTree(t, base); !maps.Equal(got, want) {
-			t.Errorf("expected %q to be %q", got, want)
-		}
-	})
-
-	t.Run("working_directory_target", func(t *testing.T) {
-		dir := t.TempDir()
-		t.Chdir(dir)
-
-		// Save writes names like this when dir is "../target//".
-		c := testCacher(t, []*testEntry{
-			{
-				name: "../" + filepath.Base(dir) + "/file",
+				name: "a/file",
 				mode: 0o600,
 				body: "new",
 			},
@@ -484,9 +423,10 @@ func TestCacher_Restore(t *testing.T) {
 		}
 
 		want := map[string]string{
-			"file": "new",
+			"a/":     "",
+			"a/file": "new",
 		}
-		if got := testTree(t, dir); !maps.Equal(got, want) {
+		if got := testTree(t, "."); !maps.Equal(got, want) {
 			t.Errorf("expected %q to be %q", got, want)
 		}
 	})
