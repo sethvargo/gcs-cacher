@@ -215,7 +215,9 @@ type RestoreRequest struct {
 	Dir string
 }
 
-// Restore restores the key from the cache into the dir on disk.
+// Restore restores the key from the cache into dir. It fails if an entry's path
+// is too long, goes through an absolute symlink inside dir, or leaves dir, even if
+// it comes back through a symlink. Earlier entries stay on disk.
 func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) {
 	if i == nil {
 		retErr = fmt.Errorf("missing cache options")
@@ -280,11 +282,19 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 	}
 
 	// Ensure the output directory exists
+	dir = filepath.Clean(dir)
 	c.log("making target directory %s", dir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		retErr = fmt.Errorf("failed to make target directory: %w", err)
 		return
 	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		retErr = fmt.Errorf("failed to open target directory: %w", err)
+		return
+	}
+	defer root.Close()
 
 	// Create the gcs reader
 	gcsr, err := bucketHandle.Object(match.Name).NewReader(ctx)
@@ -323,6 +333,11 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 	// Create the tar reader
 	tr := tar.NewReader(gzr)
 
+	// Keep the last file's directory open. The next file is usually in it too, and
+	// root has to walk the whole path every time.
+	parent, parentName := root, "."
+	defer func() { parent.Close() }()
+
 	// Unzip and untar each file into the target directory
 	if err := func() error {
 		for {
@@ -346,24 +361,52 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 			target := filepath.Join(dir, header.Name)
 			c.log("working on %s", target)
 
+			// Save can write absolute names, or names with "..", that still resolve inside
+			// dir. Use a path relative to dir, because root would reject header.Name.
+			name, err := filepath.Rel(dir, target)
+			if err != nil {
+				return fmt.Errorf("failed to resolve entry %q: %w", header.Name, err)
+			}
+
+			// root has no path length limit, so without one here, a single entry could
+			// create hundreds of thousands of nested directories.
+			if len(name) > 4096 {
+				return fmt.Errorf("failed to restore entry: path is longer than 4096 bytes")
+			}
+
 			switch header.Typeflag {
 			case tar.TypeDir:
 				c.log("creating directory %s", target)
 
-				if err := os.MkdirAll(target, 0755); err != nil {
+				if err := root.MkdirAll(name, 0755); err != nil {
 					return fmt.Errorf("failed to make directory %s: %w", target, err)
 				}
 			case tar.TypeReg:
 				c.log("creating file %s", target)
 
 				// Create the parent directory in case it does not exist...
-				parent := filepath.Dir(target)
-				if err := os.MkdirAll(parent, 0755); err != nil {
-					return fmt.Errorf("failed to make parent directory %s: %w", parent, err)
+				if dirName := filepath.Dir(name); dirName != parentName {
+					if err := root.MkdirAll(dirName, 0755); err != nil {
+						return fmt.Errorf("failed to make parent directory of %s: %w", target, err)
+					}
+					next, err := root.OpenRoot(dirName)
+					if err != nil {
+						return fmt.Errorf("failed to open parent directory of %s: %w", target, err)
+					}
+					if parent != root {
+						parent.Close()
+					}
+					parent, parentName = next, dirName
 				}
 
 				c.log("opening %s", target)
-				f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode))
+				// Save can store special mode bits, which Root.OpenFile refuses.
+				mode := os.FileMode(header.Mode).Perm()
+				f, err := parent.OpenFile(filepath.Base(name), os.O_CREATE|os.O_RDWR, mode)
+				if err != nil {
+					// The file may be a symlink that leaves parent but stays inside root.
+					f, err = root.OpenFile(name, os.O_CREATE|os.O_RDWR, mode)
+				}
 				if err != nil {
 					return fmt.Errorf("failed to open %s: %w", target, err)
 				}
