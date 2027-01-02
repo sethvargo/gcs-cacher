@@ -102,14 +102,43 @@ func TestCacher_Restore(t *testing.T) {
 			wantErr: "path escapes from parent",
 		},
 		{
-			// os.Root refuses every absolute symlink, wherever it points.
+			name: "escape_through_absolute_symlink",
+			dir:  "target",
+			absSymlinks: map[string]string{
+				"target/link": "outside",
+			},
+			entries: []*testEntry{
+				{
+					name: "link/file",
+					mode: 0o600,
+					body: "evil",
+				},
+			},
+			wantErr: "path escapes from parent",
+		},
+		{
 			name: "absolute_symlink_inside_target",
 			dir:  "target",
-			files: map[string]string{
-				"target/file": "old",
-			},
 			absSymlinks: map[string]string{
-				"target/link": "target/file",
+				"target/link": "target",
+			},
+			entries: []*testEntry{
+				{
+					name: "link/a/file",
+					mode: 0o600,
+					body: "new",
+				},
+			},
+			wantTree: map[string]string{
+				"target/a/":     "",
+				"target/a/file": "new",
+			},
+		},
+		{
+			name: "symlink_leaves_target_and_returns",
+			dir:  "target",
+			symlinks: map[string]string{
+				"target/link": "../target/file",
 			},
 			entries: []*testEntry{
 				{
@@ -118,10 +147,12 @@ func TestCacher_Restore(t *testing.T) {
 					body: "new",
 				},
 			},
-			wantTree: map[string]string{
+			files: map[string]string{
 				"target/file": "old",
 			},
-			wantErr: "path escapes from parent",
+			wantTree: map[string]string{
+				"target/file": "new",
+			},
 		},
 		{
 			// Save writes this for "vendor/vendor/outside/file" when dir is "vendor".
@@ -405,11 +436,13 @@ func TestCacher_Restore(t *testing.T) {
 	}
 
 	t.Run("relative_target", func(t *testing.T) {
-		t.Chdir(t.TempDir())
+		dir := t.TempDir()
+		t.Chdir(dir)
 
+		// Save writes names like this when dir is "../target//".
 		c := testCacher(t, []*testEntry{
 			{
-				name: "a/file",
+				name: "../" + filepath.Base(dir) + "/a/file",
 				mode: 0o600,
 				body: "new",
 			},
