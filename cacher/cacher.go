@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"cloud.google.com/go/storage"
 	"golang.org/x/crypto/blake2b"
@@ -215,7 +216,9 @@ type RestoreRequest struct {
 	Dir string
 }
 
-// Restore restores the key from the cache into the dir on disk.
+// Restore restores the key from the cache into the dir on disk. It fails when an
+// archive entry resolves outside dir, or goes through an absolute symlink inside
+// it. Entries before the one that failed stay on disk.
 func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) {
 	if i == nil {
 		retErr = fmt.Errorf("missing cache options")
@@ -280,11 +283,19 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 	}
 
 	// Ensure the output directory exists
+	dir = filepath.Clean(dir)
 	c.log("making target directory %s", dir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		retErr = fmt.Errorf("failed to make target directory: %w", err)
 		return
 	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		retErr = fmt.Errorf("failed to open target directory: %w", err)
+		return
+	}
+	defer root.Close()
 
 	// Create the gcs reader
 	gcsr, err := bucketHandle.Object(match.Name).NewReader(ctx)
@@ -346,24 +357,38 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 			target := filepath.Join(dir, header.Name)
 			c.log("working on %s", target)
 
+			// Save can write names that are absolute or contain ".." but still resolve
+			// inside dir, so don't pass header.Name to root, which would refuse them.
+			name, err := filepath.Rel(dir, target)
+			if err != nil {
+				return fmt.Errorf("failed to resolve entry %q: %w", header.Name, err)
+			}
+
+			// root has no path length limit, and can take minutes to create a very deep
+			// path, so refuse the paths that the operating system would.
+			if _, err := os.Lstat(target); errors.Is(err, syscall.ENAMETOOLONG) {
+				return fmt.Errorf("failed to check entry: %w", err)
+			}
+
 			switch header.Typeflag {
 			case tar.TypeDir:
 				c.log("creating directory %s", target)
 
-				if err := os.MkdirAll(target, 0755); err != nil {
+				if err := root.MkdirAll(name, 0755); err != nil {
 					return fmt.Errorf("failed to make directory %s: %w", target, err)
 				}
 			case tar.TypeReg:
 				c.log("creating file %s", target)
 
 				// Create the parent directory in case it does not exist...
-				parent := filepath.Dir(target)
-				if err := os.MkdirAll(parent, 0755); err != nil {
-					return fmt.Errorf("failed to make parent directory %s: %w", parent, err)
+				if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
+					return fmt.Errorf("failed to make parent directory of %s: %w", target, err)
 				}
 
 				c.log("opening %s", target)
-				f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode))
+				// Save stores setuid, setgid, and sticky bits, but root.OpenFile returns an
+				// error for any bit outside the permissions.
+				f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode).Perm())
 				if err != nil {
 					return fmt.Errorf("failed to open %s: %w", target, err)
 				}
