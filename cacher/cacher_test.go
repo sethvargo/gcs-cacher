@@ -171,6 +171,34 @@ func TestCacher_Restore(t *testing.T) {
 			},
 		},
 		{
+			name: "files_in_different_directories",
+			dir:  "target",
+			entries: []*testEntry{
+				{
+					name: "a/file",
+					mode: 0o600,
+					body: "a",
+				},
+				{
+					name: "b/file",
+					mode: 0o600,
+					body: "b",
+				},
+				{
+					name: "file",
+					mode: 0o600,
+					body: "top",
+				},
+			},
+			wantTree: map[string]string{
+				"target/a/":     "",
+				"target/a/file": "a",
+				"target/b/":     "",
+				"target/b/file": "b",
+				"target/file":   "top",
+			},
+		},
+		{
 			name: "modes",
 			dir:  "target",
 			entries: []*testEntry{

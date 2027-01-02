@@ -400,11 +400,11 @@ func (c *Cacher) Restore(ctx context.Context, i *RestoreRequest) (retErr error) 
 				}
 
 				c.log("opening %s", target)
-				// Save can store special mode bits, which OpenFile refuses.
+				// Save can store special mode bits, which Root.OpenFile refuses.
 				mode := os.FileMode(header.Mode).Perm()
 				f, err := parent.OpenFile(filepath.Base(name), os.O_CREATE|os.O_RDWR, mode)
 				if err != nil {
-					// The file may be a symlink to another directory in root.
+					// The file may be a symlink that leaves parent but stays inside root.
 					f, err = root.OpenFile(name, os.O_CREATE|os.O_RDWR, mode)
 				}
 				if err != nil {
